@@ -1,17 +1,20 @@
 // 必须放在所有 remons-* 包之前：提前挂载本地 KaTeX，避免组件库从 CDN 注入脚本被 CSP 拦截
 import './katex-setup';
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MarkdownEditor } from 'remons-markdown-editor';
-import type { MarkdownEditorRef } from 'remons-markdown-editor';
+import type {
+  EditorMode,
+  MarkdownEditorRef,
+  PreviewOptions,
+  ThemeMode as LibraryThemeMode,
+} from 'remons-markdown-editor';
 import 'remons-markdown-editor/style.css';
-// 插件语法（tabs / 日历 / alerts 等）的样式独立打包，编辑器样式未内联
+// 插件语法（tabs / 日历 / alerts 等）的样式独立打包，编辑器样式未内联。
+// remons-markdown-editor 2.0.0 起不再把 plugins 作为运行时依赖，扩展需要自己声明。
 import 'remons-markdown-plugins/style.css';
 import hljs from 'highlight.js';
-import RenderMarkdown, {
-  initHighlighter,
-  languagesCommon,
-} from 'remons-render-markdown';
+import { initHighlighter, languagesCommon } from 'remons-render-markdown';
 // TOC 目录按钮/侧边栏、回到顶部等样式在 render-markdown 自己的 style.css 里，
 // remons-markdown-editor/style.css 并未包含（构建时未内联），不导入的话
 // showToc 打开的面板会以无样式裸 DOM 呈现（近似不可见）
@@ -35,8 +38,8 @@ const vscode = acquireVsCodeApi<{
 // 面板重建时恢复上次会话的选择（没切换过则以配置为准，见 load 消息）
 const savedState = vscode.getState() ?? {};
 
-// 注册代码块高亮语言：组件库的 Preview 面板内部只会注册 languagesCommon（仅 7 种），
-// 直接使用 RenderMarkdown 时若代码块写 python / go / sql 等语言会退化成纯文本。
+// 注册代码块高亮语言：组件库内部只注册 languagesCommon（仅 7 种），
+// 代码块写 python / go / sql 等语言会退化成纯文本。
 // 这里从 highlight.js 完整包取出全部已注册语言（含别名，如 py / sh / c++），一并注入。
 const allHighlightLanguages: Record<string, unknown> = {};
 for (const name of hljs.listLanguages()) {
@@ -48,11 +51,11 @@ for (const name of hljs.listLanguages()) {
 initHighlighter({ ...allHighlightLanguages, ...languagesCommon });
 
 /**
- * 主题解析与应用：
- * RenderMarkdown 与编辑器组件都通过 <html data-theme="dark|light"> 切换 CSS 变量。
- * - dark / light：用户显式选择，固定生效
- * - auto：跟随 VSCode 主题（webview 的 prefers-color-scheme 可能跟随系统而非编辑器，
- *   因此按 body 上的 vscode-* 类名判断）
+ * 主题解析：
+ * 组件库通过 <html data-theme="dark|light"> 切换 CSS 变量，这里只负责把扩展的
+ * 三态（dark / light / auto）解析成实际生效的深或浅。
+ * - auto：跟随 VSCode 当前主题。webview 的 prefers-color-scheme 跟的是操作系统而非
+ *   编辑器主题，所以按 body 上的 vscode-* 类名判断，不能交给组件库的 'system'。
  */
 function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   if (mode === 'auto') {
@@ -65,16 +68,15 @@ function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   return mode;
 }
 
-let activeThemeMode: ThemeMode = savedState.theme ?? 'dark';
-
-/** 应用主题，返回实际生效的深/浅色 */
-function applyThemeMode(mode: ThemeMode): 'dark' | 'light' {
-  activeThemeMode = mode;
+/**
+ * 首屏预置主题：组件库的 ThemeProvider 要等 React 挂载后才写 data-theme，
+ * 这里先落一次，避免面板打开瞬间闪一下浅色。
+ * data-theme 同时驱动 render-markdown 的 color-scheme，滚动条等原生控件也会跟着变。
+ */
+function applyTheme(mode: ThemeMode): 'dark' | 'light' {
   const theme = resolveTheme(mode);
   document.documentElement.dataset.theme = theme;
-  // 让滚动条等原生控件也跟随主题
   document.documentElement.style.colorScheme = theme;
-  // 让组件库内部的主题状态（localStorage app-theme-mode）保持一致
   try {
     localStorage.setItem('app-theme-mode', theme);
   } catch {
@@ -83,57 +85,7 @@ function applyThemeMode(mode: ThemeMode): 'dark' | 'light' {
   return theme;
 }
 
-// 默认深色（或恢复上次选择）：先于组件库的主题初始化生效，避免首屏停在浅色变量
-applyThemeMode(activeThemeMode);
-
-/**
- * 底部悬浮按钮的 16px 线性图标：stroke 使用 currentColor，
- * 颜色跟随按钮文本（组件库主题变量），深浅主题切换时自动生效。
- */
-function EditIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2.8 13.2 3.3 10.4 10.7 3a1.2 1.2 0 0 1 1.7 0l.6.6a1.2 1.2 0 0 1 0 1.7l-7.4 7.4-2.8.5Z" />
-      <path d="M9.6 4.2l2.2 2.2" />
-    </svg>
-  );
-}
-
-function PreviewIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
-      <path d="M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8Z" />
-      <circle cx="8" cy="8" r="2.1" />
-    </svg>
-  );
-}
-
-function SunIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
-      <circle cx="8" cy="8" r="3" />
-      <path d="M8 1.4v1.6M8 13v1.6M1.4 8h1.6M13 8h1.6M3.3 3.3l1.1 1.1M11.6 11.6l1.1 1.1M12.7 3.3l-1.1 1.1M4.4 11.6l-1.1 1.1" />
-    </svg>
-  );
-}
-
-function MoonIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
-      <path d="M13.2 9.8A5.6 5.6 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7Z" />
-    </svg>
-  );
-}
-
-/** split=true 表示双栏（显示预览），false 表示单栏沉浸 */
-function PanelIcon({ split }: { split: boolean }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.4" />
-      {split && <path d="M9.2 3.5v9" />}
-    </svg>
-  );
-}
+applyTheme(savedState.theme ?? 'dark');
 
 // 写回文档前的输入防抖，避免每次按键都触发整篇 WorkspaceEdit
 const EDIT_DEBOUNCE_MS = 150;
@@ -155,41 +107,29 @@ function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(
     () => savedState.theme ?? 'dark'
   );
-  // 实际生效的深/浅色，用于按钮文案与跟随 VSCode 主题
+  // 实际生效的深/浅色：透传给组件库的 themeMode（受控），也是按钮图标依据
   const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>(() =>
     resolveTheme(savedState.theme ?? 'dark')
   );
   const [immersive, setImmersive] = useState<boolean>(
     () => savedState.immersive ?? false
   );
-  // 回到顶部按钮监听的实际滚动容器：用 querySelector 定位
-  // - preview：滚动发生在全宽外层 .preview-only（滚动条贴视口右缘），
-  //   内层 .preview-only-content 只做 960px 居中排版
-  // - edit：滚动发生在组件库预览面板 .preview 内部
-  const queryBackTopTarget = (selector: string) =>
-    document.querySelector<HTMLElement>(selector) ?? undefined;
 
-  // 编辑模式：.preview 面板由 MarkdownEditor 内部晚于首帧创建，而回到顶部组件只在
-  // 挂载时绑定监听容器，之后再更新 backTopTarget 不会重绑。因此先以 showBackTop=false
-  // 渲染，等 querySelector 命中面板后再打开开关，让它首次挂载即绑定正确容器。
-  // undefined = 面板未就绪，null = 无预览面板（沉浸式）
+  // 编辑态「回到顶部」需要监听组件库内部的预览面板（.preview），
+  // 该节点由 MarkdownEditor 在首帧之后创建，且 BackTop 只在挂载时绑定容器：
+  // 因此先以 showBackTop=false 渲染，等 querySelector 命中后再打开开关。
+  // undefined = 面板未就绪，null = 当前没有预览面板（沉浸式）
   const [editBackTop, setEditBackTop] = useState<HTMLElement | null>();
   useEffect(() => {
     if (mode !== 'edit') return;
     setEditBackTop(undefined);
     const timer = window.setTimeout(() => {
       setEditBackTop(
-        document.querySelector<HTMLElement>('.edit-mode .preview') ?? null
+        document.querySelector<HTMLElement>('.markdown-editor-app .preview') ??
+          null
       );
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [mode, immersive, config.showPreview]);
-
-  // .preview-only / .preview 是本次渲染才创建的元素，渲染阶段 querySelector 必然查不到；
-  // 提交后强制重渲染一次，让 RenderMarkdown 在容器挂载后才初始化并绑定正确的 backTopTarget
-  const [, forceRender] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => {
-    forceRender();
   }, [mode, immersive, config.showPreview]);
 
   const editorRef = useRef<MarkdownEditorRef>(null);
@@ -211,9 +151,7 @@ function App() {
     vscode.setState({ ...vscode.getState(), ...patch });
   };
 
-  const onModeChanged = (next: ViewMode) => {
-    setMode(next);
-    saveState({ mode: next });
+  const postModeChanged = (next: ViewMode) => {
     const message: WebviewToExtensionMessage = {
       command: 'modeChanged',
       mode: next,
@@ -221,26 +159,41 @@ function App() {
     vscode.postMessage(message);
   };
 
-  const onToggleTheme = () => {
-    // 按当前实际生效的深/浅色取反，auto 模式下也能切到相反主题
-    const next: ThemeMode = resolvedTheme === 'light' ? 'dark' : 'light';
-    setThemeMode(next);
-    setResolvedTheme(applyThemeMode(next));
-    saveState({ theme: next });
-    const message: WebviewToExtensionMessage = {
-      command: 'themeChanged',
-      theme: next,
-    };
-    vscode.postMessage(message);
+  /** 视图模式：webview 内悬浮按钮与标题栏命令共用同一入口语义 */
+  const onModeChanged = (next: ViewMode) => {
+    setMode(next);
+    saveState({ mode: next });
+    postModeChanged(next);
   };
 
-  const onToggleImmersive = () => {
-    const next = !immersive;
+  /** 沉浸式 = 隐藏预览面板；组件库的按钮语义是 showPreview，这里做一次取反 */
+  const onShowPreviewChange = (visible: boolean) => {
+    const next = !visible;
     setImmersive(next);
     saveState({ immersive: next });
     const message: WebviewToExtensionMessage = {
       command: 'immersiveChanged',
       immersive: next,
+    };
+    vscode.postMessage(message);
+  };
+
+  /**
+   * 主题：组件库只会上报 light / dark（用户点按钮即切成显式主题），
+   * 一旦在这里切换，就不再是 auto，与标题栏命令的行为保持一致。
+   */
+  const onLibraryThemeChange = (next: LibraryThemeMode) => {
+    const nextMode: ThemeMode =
+      next === 'light' ? 'light' : next === 'dark' ? 'dark' : 'auto';
+    if (nextMode === themeMode && resolveTheme(nextMode) === resolvedTheme) {
+      return;
+    }
+    setThemeMode(nextMode);
+    setResolvedTheme(applyTheme(nextMode));
+    saveState({ theme: nextMode });
+    const message: WebviewToExtensionMessage = {
+      command: 'themeChanged',
+      theme: nextMode,
     };
     vscode.postMessage(message);
   };
@@ -269,12 +222,12 @@ function App() {
         setText(normalized);
         if (msg.command === 'load') {
           setConfig(msg.config);
-          // 当前会话未发生过切换时，采用配置的默认模式
+          // 当前会话未发生过切换时，采用配置的默认值
           const nextMode = vscode.getState()?.mode ?? msg.config.defaultMode;
           setMode(nextMode);
           const nextTheme = vscode.getState()?.theme ?? msg.config.theme;
           setThemeMode(nextTheme);
-          setResolvedTheme(applyThemeMode(nextTheme));
+          setResolvedTheme(applyTheme(nextTheme));
           const nextImmersive =
             vscode.getState()?.immersive ?? msg.config.immersive;
           setImmersive(nextImmersive);
@@ -284,25 +237,17 @@ function App() {
             immersive: nextImmersive,
           });
           // 同步给扩展宿主，用于标题栏按钮显隐
-          const modeMessage: WebviewToExtensionMessage = {
-            command: 'modeChanged',
-            mode: nextMode,
-          };
-          vscode.postMessage(modeMessage);
+          postModeChanged(nextMode);
         }
       } else if (msg.command === 'setMode') {
         // 标题栏命令发起的切换
         setMode(msg.mode);
         saveState({ mode: msg.mode });
         // 回传宿主：刷新 menus.when 的上下文键，标题栏按钮才能随之切换
-        const modeMessage: WebviewToExtensionMessage = {
-          command: 'modeChanged',
-          mode: msg.mode,
-        };
-        vscode.postMessage(modeMessage);
+        postModeChanged(msg.mode);
       } else if (msg.command === 'setTheme') {
         setThemeMode(msg.theme);
-        setResolvedTheme(applyThemeMode(msg.theme));
+        setResolvedTheme(applyTheme(msg.theme));
         saveState({ theme: msg.theme });
       } else if (msg.command === 'setImmersive') {
         setImmersive(msg.immersive);
@@ -320,13 +265,13 @@ function App() {
     };
   }, []);
 
-  // 仅 auto 模式跟随 VSCode 主题变化（切换主题时会更新 body 上的 vscode-* 类名）
+  // auto 模式跟随 VSCode 主题变化（切换主题时会更新 body 上的 vscode-* 类名）
   useEffect(() => {
     if (themeMode !== 'auto') {
       return;
     }
     const observer = new MutationObserver(() => {
-      setResolvedTheme(applyThemeMode('auto'));
+      setResolvedTheme(applyTheme('auto'));
     });
     observer.observe(document.body, {
       attributes: true,
@@ -345,106 +290,52 @@ function App() {
     postEdit(value);
   };
 
-  const themeToggleTitle =
-    resolvedTheme === 'light' ? '切换到深色主题' : '切换到浅色主题';
-
-  if (mode === 'preview') {
-    // 只读预览：仅渲染 Markdown，不提供任何编辑能力
-    return (
-      <div className="preview-only">
-        <div className="preview-only-content">
-          {/* backTopTarget 在挂载时即被监听，必须等 querySelector 命中滚动容器后再渲染 */}
-          {queryBackTopTarget('.preview-only') && (
-            <RenderMarkdown
-              content={text}
-              enableMermaid
-              defaultCollapsed={false}
-              showBackTop
-              showToc
-              backTopTarget={queryBackTopTarget('.preview-only')}
-            />
-          )}
-        </div>
-        <div className="mode-actions">
-          <button
-            type="button"
-            className="mode-toggle"
-            title={themeToggleTitle}
-            aria-label={themeToggleTitle}
-            onClick={onToggleTheme}
-          >
-            {resolvedTheme === 'dark' ? <SunIcon /> : <MoonIcon />}
-          </button>
-          <button
-            type="button"
-            className="mode-toggle"
-            title="切换到可视化编辑"
-            aria-label="切换到可视化编辑"
-            onClick={() => onModeChanged('edit')}
-          >
-            <EditIcon />
-          </button>
-        </div>
-      </div>
-    );
-  }
+  /**
+   * 预览参数：
+   * - 编辑态：回到顶部要监听组件库内部的 .preview 面板，面板未就绪前先关掉开关；
+   * - 预览态：滚动容器由组件库自己持有（.md-preview-only），这里不传 backTopTarget，
+   *   否则会覆盖组件库默认的 () => previewScrollRef.current。
+   */
+  const previewOptions = useMemo<PreviewOptions>(() => {
+    const base: PreviewOptions = {
+      enableMermaid: true,
+      defaultCollapsed: false,
+      showToc: true,
+      incremental: true,
+    };
+    if (mode !== 'edit') {
+      return { ...base, showBackTop: true };
+    }
+    return {
+      ...base,
+      showBackTop: editBackTop !== undefined,
+      backTopTarget: editBackTop ?? undefined,
+    };
+  }, [mode, editBackTop]);
 
   return (
-    <div className="edit-mode">
+    <div className='md-host'>
       <MarkdownEditor
         ref={editorRef}
         value={text}
         onChange={handleChange}
+        // 只读预览 / 可视化编辑：由组件库决定是否挂载 CodeMirror 与工具栏
+        mode={mode}
+        onModeChange={(next: EditorMode) => onModeChanged(next)}
+        // 沉浸式编辑 = 隐藏预览面板；配置里关掉分栏时不再显示该按钮
         showPreview={config.showPreview && !immersive}
-        fullscreen={config.fullscreen}
-        // 组件库的 mermaid 渲染是显式开关（内部条件判断无默认值），必须手动开启；
-        // defaultCollapsed=false 让图表默认展开，而不是只显示 36px 标题栏；
-        // showBackTop / showToc / backTopTarget 经 previewOptions 透传给内部 RenderMarkdown
-        previewOptions={{
-          enableMermaid: true,
-          defaultCollapsed: false,
-          showBackTop: editBackTop !== undefined,
-          showToc: true,
-          incremental: true,
-          backTopTarget: editBackTop ?? undefined,
+        onShowPreviewChange={onShowPreviewChange}
+        floatingActions={{
+          theme: true,
+          immersive: config.showPreview,
+          mode: true,
         }}
+        // 传解析后的 light / dark：组件库的 'system' 跟的是操作系统，不是 VSCode 主题
+        themeMode={resolvedTheme}
+        onThemeModeChange={onLibraryThemeChange}
+        fullscreen={config.fullscreen}
+        previewOptions={previewOptions}
       />
-      <div className="mode-actions">
-        {config.showPreview && (
-          <button
-            type="button"
-            className="mode-toggle"
-            title={
-              immersive
-                ? '退出沉浸式编辑（显示预览）'
-                : '沉浸式编辑（隐藏预览）'
-            }
-            aria-label={immersive ? '退出沉浸式编辑' : '沉浸式编辑'}
-            aria-pressed={immersive}
-            onClick={onToggleImmersive}
-          >
-            <PanelIcon split={!immersive} />
-          </button>
-        )}
-        <button
-          type="button"
-          className="mode-toggle"
-          title={themeToggleTitle}
-          aria-label={themeToggleTitle}
-          onClick={onToggleTheme}
-        >
-          {resolvedTheme === 'dark' ? <SunIcon /> : <MoonIcon />}
-        </button>
-        <button
-          type="button"
-          className="mode-toggle"
-          title="切换到只读预览"
-          aria-label="切换到只读预览"
-          onClick={() => onModeChanged('preview')}
-        >
-          <PreviewIcon />
-        </button>
-      </div>
     </div>
   );
 }

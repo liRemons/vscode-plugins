@@ -1,43 +1,21 @@
-/* 只读预览 / 可视化编辑双模式的容器与切换按钮样式 */
+/* Webview 侧只需补组件库没有覆盖的宿主特例；
+   预览/编辑布局、左下角悬浮操作组、只读预览的 960px 居中都已由
+   remons-markdown-editor 的 style.css 提供（.md-preview-only / .md-floating-actions） */
 
-/* 只读预览：滚动在全宽外层 .preview-only 上（滚动条贴视口右缘），
-   内层内容区仅负责 960px 居中排版。
-   .preview-only 保持 static（不作为定位父级），让绝对定位的 TOC 按钮/侧边栏沿
-   祖先链逐层上溢到不滚动的 #root（见下方 #root 规则）作为包含块：
-   这样 TOC 钉在面板顶部、正文滚动时不跟走，又不被 .preview-only 的 overflow 裁切
-   （CSS 规范：abs 元素的包含块若是某滚动容器的祖先，则该滚动容器不裁切它）。
-   全程不用 position:fixed；BackTop 为 fixed 不依赖这里，仍监听 .preview-only 滚动 */
-.preview-only {
-  position: static;
+/* 组件宿主：铺满 #root，让 .markdown-editor-app 的 height:100% 有可分配的高度。
+   横向必须显式 flex:1（.md-host 是 flex 行容器，auto 宽度会缩成内容宽度），
+   否则编辑区只占左半边、右侧留空 */
+.md-host {
+  display: flex;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  background: var(--remons-md-editor-bg-primary, var(--vscode-editor-background));
-  color: var(--remons-md-editor-color-text, var(--vscode-editor-foreground));
+  overflow: hidden;
 }
 
-/* TOC 绝对定位上溢后的最终包含块：#root 铺满面板且不滚动（display:flex 不变） */
-#root {
-  position: relative;
-}
-
-.preview-only-content {
-  box-sizing: border-box;
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 24px 40px 96px;
-}
-
-/* RenderMarkdown 根节点默认自带主题底色，预览模式下改为透明，
-   与容器背景融合，避免出现居中的色带 */
-.preview-only .markdown {
-  background: transparent;
-  color: inherit;
-  /* 组件库给 .markdown 设了 position:relative，会把绝对定位的 TOC 收在居中内容列内
-     （右侧留白、不贴面板边）且随正文滚动。这里连同 .preview-only 一起改回 static，
-     使 TOC 包含块继续上溢到不滚动的 #root。代码块复制按钮、标题锚点各自有
-     position:relative，不依赖 .markdown，改此无副作用 */
-  position: static;
+.md-host > .markdown-editor-app {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
 }
 
 /* 任务列表复选框：组件库只定义了尺寸，配色会被 VSCode 注入的 webview 基础样式接管
@@ -59,83 +37,4 @@
   word-break: normal;
   line-height: 1.2;
   font-size: inherit;
-}
-
-/* 可视化编辑：让组件铺满面板 */
-.edit-mode {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.edit-mode > .markdown-editor-app {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-}
-
-/* 沉浸式编辑（showPreview=false）时 Editor 是组件根的直接子节点，
-   其自带 height:100% 会叠加在工具栏高度上溢出容器，改为 flex 分配剩余空间 */
-.edit-mode > .markdown-editor-app > .editor {
-  flex: 1;
-  min-height: 0;
-  height: auto;
-}
-
-/* 左下角悬浮的操作按钮组：纵向排列，减少对正文的横向遮挡
-   （右下角留给 RenderMarkdown 的回到顶部按钮） */
-.mode-actions {
-  position: fixed;
-  left: 20px;
-  bottom: 24px;
-  z-index: 1000;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
-}
-
-/* 悬浮图标按钮：颜色取自组件库主题变量，主题切换时同步生效 */
-.mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  /* 浅色主题下悬浮按钮与编辑区背景接近，补一层细边框。
-     描边色必须跟面板 data-theme（浅 #d0d7de / 深 #3a3f4b）而不是 --vscode-widget-border：
-     后者跟随 VSCode 窗口主题，与面板内独立切换的深浅主题不同步，
-     会出现「浅色按钮 + 深色(黑)边框」的错配。高对比度主题仍优先用 contrastBorder */
-  border: 1px solid
-    var(--vscode-contrastBorder, var(--remons-md-editor-color-border-light, rgba(128, 128, 128, 0.35)));
-  border-radius: 50%;
-  background: var(--remons-md-editor-bg-hover, var(--vscode-button-background));
-  color: var(--remons-md-editor-color-text, var(--vscode-button-foreground));
-  font-family: var(--vscode-font-family);
-  cursor: pointer;
-  user-select: none;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
-.mode-toggle svg {
-  width: 16px;
-  height: 16px;
-  display: block;
-}
-
-.mode-toggle:hover {
-  background: var(--remons-md-editor-bg-active, var(--vscode-button-hoverBackground));
-}
-
-/* 沉浸式开启时保持高亮，便于识别当前状态 */
-.mode-toggle[aria-pressed='true'] {
-  background: var(--remons-md-editor-bg-active, var(--vscode-button-hoverBackground));
-}
-
-.mode-toggle:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 2px;
 }
